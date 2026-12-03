@@ -1,0 +1,6 @@
+{
+  "name": "R-ENSEIGNE",
+  "description": "Ton professeur de poche — Application éducative offline de préparation aux concours administratifs malgaches (cours CAV, professeur intelligent, lecture audio, mathématiques, exercices, fiches PDF et programme J-10).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
