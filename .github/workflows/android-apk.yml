@@ -75,11 +75,11 @@ jobs:
           "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-36"
           "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "build-tools;36.0.0"
 
-      - name: Set up Gradle 8.13
+      - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.13'
-
+         gradle-version: '9.3.1'
+         
       - name: Install dependencies
         run: bun install
 
