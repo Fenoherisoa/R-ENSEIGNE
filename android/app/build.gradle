@@ -1,8 +1,9 @@
+
 apply plugin: 'com.android.application'
 
 android {
     namespace 'mg.rfc.renseigne'
-    compileSdk 36
+    compileSdk 37
 
     defaultConfig {
         applicationId 'mg.rfc.renseigne'
@@ -29,8 +30,10 @@ android {
             applicationIdSuffix '.debug'
             debuggable true
         }
+
         release {
             minifyEnabled false
+
             if (System.getenv('ANDROID_KEYSTORE_PATH')) {
                 signingConfig signingConfigs.release
             }
