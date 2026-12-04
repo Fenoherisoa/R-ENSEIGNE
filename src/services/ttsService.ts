@@ -3,6 +3,8 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 
 interface NativeTTSPlugin {
   speak(options: { text: string; rate: number }): Promise<void>;
+  pause(): Promise<void>;
+  resume(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -12,6 +14,7 @@ let nativeText = '';
 let nativeRate = 1;
 let nativePaused = false;
 let nativeRequestId = 0;
+
 let nativeOnStart: (() => void) | undefined;
 let nativeOnEnd: (() => void) | undefined;
 let nativeOnError: (() => void) | undefined;
@@ -48,10 +51,18 @@ export function formatFormulaForSpeech(text: string): string {
 }
 
 export function getFrenchVoices(): SpeechSynthesisVoice[] {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+  if (
+    typeof window === 'undefined' ||
+    !('speechSynthesis' in window)
+  ) {
+    return [];
+  }
 
   const all = window.speechSynthesis.getVoices();
-  const fr = all.filter((v) => v.lang.toLowerCase().startsWith('fr'));
+  const fr = all.filter((v) =>
+    v.lang.toLowerCase().startsWith('fr')
+  );
+
   return fr.length > 0 ? fr : all;
 }
 
@@ -71,10 +82,13 @@ function startNativeSpeech(): void {
       nativeOnEnd?.();
     })
     .catch(() => {
-      if (requestId !== nativeRequestId || nativePaused) return;
+      if (requestId !== nativeRequestId) return;
 
       nativeText = '';
-      nativeOnError?.();
+
+      if (!nativePaused) {
+        nativeOnError?.();
+      }
     });
 }
 
@@ -92,6 +106,7 @@ export function speakParagraph(params: {
     nativeText = speechReady;
     nativeRate = Math.max(0.5, Math.min(2.0, params.rate));
     nativePaused = false;
+
     nativeOnStart = params.onStart;
     nativeOnEnd = params.onEnd;
     nativeOnError = params.onError;
@@ -100,13 +115,17 @@ export function speakParagraph(params: {
     return true;
   }
 
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+  if (
+    typeof window === 'undefined' ||
+    !('speechSynthesis' in window)
+  ) {
     return false;
   }
 
   window.speechSynthesis.cancel();
 
   const utterance = new SpeechSynthesisUtterance(speechReady);
+
   utterance.lang = 'fr-FR';
   utterance.rate = Math.max(0.6, Math.min(2.0, params.rate));
   utterance.pitch = 1.0;
@@ -114,12 +133,18 @@ export function speakParagraph(params: {
   const voices = getFrenchVoices();
 
   if (params.voiceURI) {
-    const match = voices.find((v) => v.voiceURI === params.voiceURI);
+    const match = voices.find(
+      (v) => v.voiceURI === params.voiceURI
+    );
+
     if (match) utterance.voice = match;
   } else {
     const localFr = voices.find(
-      (v) => v.localService && v.lang.toLowerCase().startsWith('fr')
+      (v) =>
+        v.localService &&
+        v.lang.toLowerCase().startsWith('fr')
     );
+
     if (localFr) utterance.voice = localFr;
     else if (voices[0]) utterance.voice = voices[0];
   }
@@ -129,6 +154,7 @@ export function speakParagraph(params: {
   utterance.onerror = () => params.onError?.();
 
   window.speechSynthesis.speak(utterance);
+
   return true;
 }
 
@@ -137,12 +163,19 @@ export function pauseSpeech(): void {
     if (!nativeText || nativePaused) return;
 
     nativePaused = true;
-    nativeRequestId++;
-    void NativeTTS.stop().catch(() => {});
+
+    void NativeTTS.pause().catch(() => {
+      nativePaused = false;
+      nativeOnError?.();
+    });
+
     return;
   }
 
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  if (
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window
+  ) {
     window.speechSynthesis.pause();
   }
 }
@@ -152,11 +185,18 @@ export function resumeSpeech(): void {
     if (!nativePaused || !nativeText) return;
 
     nativePaused = false;
-    startNativeSpeech();
+
+    void NativeTTS.resume().catch(() => {
+      nativeOnError?.();
+    });
+
     return;
   }
 
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  if (
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window
+  ) {
     window.speechSynthesis.resume();
   }
 }
@@ -164,17 +204,23 @@ export function resumeSpeech(): void {
 export function stopSpeech(): void {
   if (isAndroidNative()) {
     nativeRequestId++;
+
     nativeText = '';
     nativePaused = false;
+
     nativeOnStart = undefined;
     nativeOnEnd = undefined;
     nativeOnError = undefined;
 
     void NativeTTS.stop().catch(() => {});
+
     return;
   }
 
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  if (
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window
+  ) {
     window.speechSynthesis.cancel();
   }
 }
