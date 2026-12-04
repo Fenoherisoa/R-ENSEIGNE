@@ -17,11 +17,16 @@ public class TtsPlugin extends Plugin {
 
     private TextToSpeech tts;
     private boolean ready = false;
+    private boolean paused = false;
 
     private String savedText = "";
+    private String activeUtteranceId = "";
     private float savedRate = 1.0f;
+
     private volatile int currentPosition = 0;
     private int resumePosition = 0;
+
+    private PluginCall activeCall;
 
     @Override
     public void load() {
@@ -33,9 +38,8 @@ public class TtsPlugin extends Plugin {
     @PluginMethod
     public void speak(PluginCall call) {
         String text = call.getString("text");
-        if (text == null) text = "";
 
-        if (text.trim().isEmpty()) {
+        if (text == null || text.trim().isEmpty()) {
             call.reject("Aucun texte à lire.");
             return;
         }
@@ -45,32 +49,42 @@ public class TtsPlugin extends Plugin {
             return;
         }
 
+        // Terminer proprement une ancienne lecture.
+        if (activeCall != null) {
+            PluginCall previousCall = activeCall;
+            activeCall = null;
+            previousCall.reject("Lecture remplacée.");
+        }
+
         Double requestedRateValue = call.getDouble("rate");
         double requestedRate =
             requestedRateValue != null ? requestedRateValue : 1.0;
 
-        float rate = (float) Math.max(0.5, Math.min(2.0, requestedRate));
+        savedRate = (float) Math.max(
+            0.5,
+            Math.min(2.0, requestedRate)
+        );
 
-        // Raha lahatsoratra vaovao dia manomboka amin'ny voalohany.
-        if (!text.equals(savedText)) {
-            savedText = text;
-            resumePosition = 0;
-        }
+        savedText = text;
+        currentPosition = 0;
+        resumePosition = 0;
+        paused = false;
+        activeCall = call;
 
-        savedRate = rate;
-        speakFromPosition(call, resumePosition);
+        tts.stop();
+        speakFromPosition(0);
     }
 
-    private void speakFromPosition(PluginCall call, int position) {
+    private void speakFromPosition(int position) {
+        if (activeCall == null) return;
+
         if (tts == null || !ready) {
-            call.reject("Le moteur vocal Android n'est pas prêt.");
+            finishWithError("Le moteur vocal Android n'est pas prêt.");
             return;
         }
 
         if (position >= savedText.length()) {
-            resumePosition = 0;
-            currentPosition = 0;
-            call.resolve();
+            finishSuccessfully();
             return;
         }
 
@@ -80,13 +94,16 @@ public class TtsPlugin extends Plugin {
 
         if (languageStatus == TextToSpeech.LANG_MISSING_DATA ||
             languageStatus == TextToSpeech.LANG_NOT_SUPPORTED) {
-            call.reject("Voix française non installée ou non supportée.");
+            finishWithError(
+                "Voix française non installée ou non supportée."
+            );
             return;
         }
 
         String remainingText = savedText.substring(position);
         String utteranceId = UUID.randomUUID().toString();
 
+        activeUtteranceId = utteranceId;
         currentPosition = position;
 
         tts.setOnUtteranceProgressListener(
@@ -102,30 +119,41 @@ public class TtsPlugin extends Plugin {
                     int end,
                     int frame
                 ) {
-                    if (utteranceId.equals(id)) {
+                    if (
+                        utteranceId.equals(activeUtteranceId) &&
+                        !paused
+                    ) {
+                        // Mitahiry ny fiandohan'ny teny vakina.
                         currentPosition = position + start;
                     }
                 }
 
                 @Override
                 public void onDone(String id) {
-                    if (utteranceId.equals(id)) {
-                        resumePosition = 0;
-                        currentPosition = 0;
-                        savedText = "";
-                        call.resolve();
+                    if (
+                        utteranceId.equals(activeUtteranceId) &&
+                        !paused
+                    ) {
+                        finishSuccessfully();
                     }
                 }
 
                 @Override
                 public void onError(String id) {
-                    if (utteranceId.equals(id)) {
-                        call.reject("Erreur pendant la lecture vocale.");
+                    if (
+                        utteranceId.equals(activeUtteranceId) &&
+                        !paused
+                    ) {
+                        finishWithError(
+                            "Erreur pendant la lecture vocale."
+                        );
                     }
                 }
 
                 @Override
-                public void onStop(String id, boolean interrupted) {}
+                public void onStop(String id, boolean interrupted) {
+                    // Tsy mamafa ny lecture rehefa Pause.
+                }
             }
         );
 
@@ -137,30 +165,93 @@ public class TtsPlugin extends Plugin {
         );
 
         if (result == TextToSpeech.ERROR) {
-            call.reject("Impossible de démarrer la lecture.");
+            finishWithError("Impossible de démarrer la lecture.");
         }
     }
 
     @PluginMethod
     public void pause(PluginCall call) {
-        if (tts != null) {
+        if (
+            activeCall != null &&
+            tts != null &&
+            !paused
+        ) {
+            paused = true;
+
+            // Miverina amin'ny fiandohan'ilay teny farany.
             resumePosition = currentPosition;
+
             tts.stop();
         }
+
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void resume(PluginCall call) {
+        if (
+            activeCall != null &&
+            paused &&
+            tts != null
+        ) {
+            paused = false;
+            speakFromPosition(resumePosition);
+        }
+
         call.resolve();
     }
 
     @PluginMethod
     public void stop(PluginCall call) {
+        paused = false;
+
         if (tts != null) {
             tts.stop();
         }
 
+        PluginCall previousCall = activeCall;
+        activeCall = null;
+
         savedText = "";
+        activeUtteranceId = "";
         currentPosition = 0;
         resumePosition = 0;
 
+        if (previousCall != null) {
+            previousCall.reject("Lecture arrêtée.");
+        }
+
         call.resolve();
+    }
+
+    private void finishSuccessfully() {
+        PluginCall completedCall = activeCall;
+
+        activeCall = null;
+        savedText = "";
+        activeUtteranceId = "";
+        currentPosition = 0;
+        resumePosition = 0;
+        paused = false;
+
+        if (completedCall != null) {
+            completedCall.resolve();
+        }
+    }
+
+    private void finishWithError(String message) {
+        PluginCall failedCall = activeCall;
+
+        activeCall = null;
+        savedText = "";
+        activeUtteranceId = "";
+        currentPosition = 0;
+        resumePosition = 0;
+        paused = false;
+
+        if (failedCall != null) {
+            failedCall.reject(message);
+        }
     }
 
     @Override
@@ -170,5 +261,7 @@ public class TtsPlugin extends Plugin {
             tts.shutdown();
             tts = null;
         }
+
+        activeCall = null;
     }
 }
