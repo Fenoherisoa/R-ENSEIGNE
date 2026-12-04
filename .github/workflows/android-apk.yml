@@ -1,0 +1,144 @@
+
+name: Android debug APK
+
+on:
+  push:
+    branches:
+      - copilot/capacitor-android-wrapper
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Android debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Locate Android SDK
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "Android SDK directory not found: $SDK_ROOT"
+            exit 1
+          fi
+
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Android SDK command-line tools not found."
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          echo "Android SDK: $SDK_ROOT"
+          echo "SDK Manager: $SDKMANAGER"
+
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-36"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "build-tools;36.0.0"
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+         gradle-version: '9.3.1'
+         
+      - name: Install dependencies
+        run: bun install
+
+      - name: TypeScript validation
+        run: bun run lint
+
+      - name: Build web assets
+        run: bun run build
+
+      - name: Synchronize Capacitor Android
+        run: bunx cap sync android
+
+      - name: Verify Android project
+        run: |
+          test -f android/settings.gradle
+          test -f android/app/build.gradle
+          test -f android/build.gradle
+
+      - name: Show Android build configuration
+        working-directory: android
+        run: |
+          gradle --version
+          java -version
+          echo "Android SDK: $ANDROID_HOME"
+          echo "Installed Android platforms:"
+          ls "$ANDROID_HOME/platforms"
+
+      - name: Diagnose AndroidX Core dependencies
+        working-directory: android
+        continue-on-error: true
+        run: |
+          gradle --no-daemon :app:dependencyInsight \
+            --dependency androidx.core:core \
+            --configuration debugRuntimeClasspath
+
+          gradle --no-daemon :app:dependencyInsight \
+            --dependency androidx.core:core-ktx \
+            --configuration debugRuntimeClasspath
+
+      - name: Build debug APK
+        working-directory: android
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Verify APK
+        run: |
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: APK file was not generated."
+            exit 1
+          fi
+
+          echo "APK successfully generated:"
+          ls -lh "$APK_PATH"
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: r-enseigne-android-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

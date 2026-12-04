@@ -1,0 +1,4 @@
+# Keep machine-specific SDK paths, Gradle cache and build outputs out of version control.
+local.properties
+.gradle/
+**/build/

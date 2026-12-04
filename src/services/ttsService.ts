@@ -1,3 +1,28 @@
+
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+interface NativeTTSPlugin {
+  speak(options: { text: string; rate: number }): Promise<void>;
+  pause(): Promise<void>;
+  resume(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+const NativeTTS = registerPlugin<NativeTTSPlugin>('NativeTTS');
+
+let nativeText = '';
+let nativeRate = 1;
+let nativePaused = false;
+let nativeRequestId = 0;
+
+let nativeOnStart: (() => void) | undefined;
+let nativeOnEnd: (() => void) | undefined;
+let nativeOnError: (() => void) | undefined;
+
+function isAndroidNative(): boolean {
+  return Capacitor.getPlatform() === 'android';
+}
+
 export function formatFormulaForSpeech(text: string): string {
   return text
     .replace(/≥/g, ' supérieur ou égal à ')
@@ -26,10 +51,45 @@ export function formatFormulaForSpeech(text: string): string {
 }
 
 export function getFrenchVoices(): SpeechSynthesisVoice[] {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+  if (
+    typeof window === 'undefined' ||
+    !('speechSynthesis' in window)
+  ) {
+    return [];
+  }
+
   const all = window.speechSynthesis.getVoices();
-  const fr = all.filter((v) => v.lang.toLowerCase().startsWith('fr'));
+  const fr = all.filter((v) =>
+    v.lang.toLowerCase().startsWith('fr')
+  );
+
   return fr.length > 0 ? fr : all;
+}
+
+function startNativeSpeech(): void {
+  const requestId = ++nativeRequestId;
+
+  nativeOnStart?.();
+
+  void NativeTTS.speak({
+    text: nativeText,
+    rate: nativeRate,
+  })
+    .then(() => {
+      if (requestId !== nativeRequestId || nativePaused) return;
+
+      nativeText = '';
+      nativeOnEnd?.();
+    })
+    .catch(() => {
+      if (requestId !== nativeRequestId) return;
+
+      nativeText = '';
+
+      if (!nativePaused) {
+        nativeOnError?.();
+      }
+    });
 }
 
 export function speakParagraph(params: {
@@ -40,23 +100,51 @@ export function speakParagraph(params: {
   onEnd?: () => void;
   onError?: () => void;
 }): boolean {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+  const speechReady = formatFormulaForSpeech(params.text);
+
+  if (isAndroidNative()) {
+    nativeText = speechReady;
+    nativeRate = Math.max(0.5, Math.min(2.0, params.rate));
+    nativePaused = false;
+
+    nativeOnStart = params.onStart;
+    nativeOnEnd = params.onEnd;
+    nativeOnError = params.onError;
+
+    startNativeSpeech();
+    return true;
+  }
+
+  if (
+    typeof window === 'undefined' ||
+    !('speechSynthesis' in window)
+  ) {
     return false;
   }
 
   window.speechSynthesis.cancel();
-  const speechReady = formatFormulaForSpeech(params.text);
+
   const utterance = new SpeechSynthesisUtterance(speechReady);
+
   utterance.lang = 'fr-FR';
   utterance.rate = Math.max(0.6, Math.min(2.0, params.rate));
   utterance.pitch = 1.0;
 
   const voices = getFrenchVoices();
+
   if (params.voiceURI) {
-    const match = voices.find((v) => v.voiceURI === params.voiceURI);
+    const match = voices.find(
+      (v) => v.voiceURI === params.voiceURI
+    );
+
     if (match) utterance.voice = match;
   } else {
-    const localFr = voices.find((v) => v.localService && v.lang.toLowerCase().startsWith('fr'));
+    const localFr = voices.find(
+      (v) =>
+        v.localService &&
+        v.lang.toLowerCase().startsWith('fr')
+    );
+
     if (localFr) utterance.voice = localFr;
     else if (voices[0]) utterance.voice = voices[0];
   }
@@ -66,23 +154,73 @@ export function speakParagraph(params: {
   utterance.onerror = () => params.onError?.();
 
   window.speechSynthesis.speak(utterance);
+
   return true;
 }
 
-export function pauseSpeech() {
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+export function pauseSpeech(): void {
+  if (isAndroidNative()) {
+    if (!nativeText || nativePaused) return;
+
+    nativePaused = true;
+
+    void NativeTTS.pause().catch(() => {
+      nativePaused = false;
+      nativeOnError?.();
+    });
+
+    return;
+  }
+
+  if (
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window
+  ) {
     window.speechSynthesis.pause();
   }
 }
 
-export function resumeSpeech() {
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+export function resumeSpeech(): void {
+  if (isAndroidNative()) {
+    if (!nativePaused || !nativeText) return;
+
+    nativePaused = false;
+
+    void NativeTTS.resume().catch(() => {
+      nativeOnError?.();
+    });
+
+    return;
+  }
+
+  if (
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window
+  ) {
     window.speechSynthesis.resume();
   }
 }
 
-export function stopSpeech() {
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+export function stopSpeech(): void {
+  if (isAndroidNative()) {
+    nativeRequestId++;
+
+    nativeText = '';
+    nativePaused = false;
+
+    nativeOnStart = undefined;
+    nativeOnEnd = undefined;
+    nativeOnError = undefined;
+
+    void NativeTTS.stop().catch(() => {});
+
+    return;
+  }
+
+  if (
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window
+  ) {
     window.speechSynthesis.cancel();
   }
 }
